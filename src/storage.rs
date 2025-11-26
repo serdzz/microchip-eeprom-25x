@@ -19,33 +19,33 @@ where
     WP: OutputPin<Error = PinError>,
     HOLD: OutputPin<Error = PinError>
 {
-    #[cfg(feature = "density_8k")]
-    const CAPACITY: usize = 1024 * 8;
-    #[cfg(feature = "density_16k")]
-    const CAPACITY: usize = 1024 * 16;
-    #[cfg(feature = "density_32k")]
-    const CAPACITY: usize = 1024 * 32;
-    #[cfg(feature = "density_64k")]
-    const CAPACITY: usize = 1024 * 64;
-    #[cfg(feature = "density_128k")]
-    const CAPACITY: usize = 1024 * 128;
-    #[cfg(feature = "density_256k")]
-    const CAPACITY: usize = 1024 * 256;
-    #[cfg(feature = "density_512k")]
-    const CAPACITY: usize = 1024 * 512;
     #[cfg(feature = "density_1024k")]
     const CAPACITY: usize = 1024 * 1024;
+    #[cfg(all(feature = "density_512k", not(feature = "density_1024k")))]
+    const CAPACITY: usize = 1024 * 512;
+    #[cfg(all(feature = "density_256k", not(any(feature = "density_512k", feature = "density_1024k"))))]
+    const CAPACITY: usize = 1024 * 256;
+    #[cfg(all(feature = "density_128k", not(any(feature = "density_256k", feature = "density_512k", feature = "density_1024k"))))]
+    const CAPACITY: usize = 1024 * 128;
+    #[cfg(all(feature = "density_64k", not(any(feature = "density_128k", feature = "density_256k", feature = "density_512k", feature = "density_1024k"))))]
+    const CAPACITY: usize = 1024 * 64;
+    #[cfg(all(feature = "density_32k", not(any(feature = "density_64k", feature = "density_128k", feature = "density_256k", feature = "density_512k", feature = "density_1024k"))))]
+    const CAPACITY: usize = 1024 * 32;
+    #[cfg(all(feature = "density_16k", not(any(feature = "density_32k", feature = "density_64k", feature = "density_128k", feature = "density_256k", feature = "density_512k", feature = "density_1024k"))))]
+    const CAPACITY: usize = 1024 * 16;
+    #[cfg(all(feature = "density_8k", not(any(feature = "density_16k", feature = "density_32k", feature = "density_64k", feature = "density_128k", feature = "density_256k", feature = "density_512k", feature = "density_1024k"))))]
+    const CAPACITY: usize = 1024 * 8;
 
-    #[cfg(feature = "page_size_16")]
-    const PAGE_SIZE: usize = 16;
-    #[cfg(feature = "page_size_32")]
-    const PAGE_SIZE: usize = 32;
-    #[cfg(feature = "page_size_64")]
-    const PAGE_SIZE: usize = 64;
-    #[cfg(feature = "page_size_128")]
-    const PAGE_SIZE: usize = 128;
     #[cfg(feature = "page_size_256")]
     const PAGE_SIZE: usize = 256;
+    #[cfg(all(feature = "page_size_128", not(feature = "page_size_256")))]
+    const PAGE_SIZE: usize = 128;
+    #[cfg(all(feature = "page_size_64", not(any(feature = "page_size_128", feature = "page_size_256"))))]
+    const PAGE_SIZE: usize = 64;
+    #[cfg(all(feature = "page_size_32", not(any(feature = "page_size_64", feature = "page_size_128", feature = "page_size_256"))))]
+    const PAGE_SIZE: usize = 32;
+    #[cfg(all(feature = "page_size_16", not(any(feature = "page_size_32", feature = "page_size_64", feature = "page_size_128", feature = "page_size_256"))))]
+    const PAGE_SIZE: usize = 16;
 
     /// Create a new Storage instance wrapping the given Eeprom
     pub fn new(eeprom: Eeprom25x<SPI, CS, WP, HOLD>) -> Self {
