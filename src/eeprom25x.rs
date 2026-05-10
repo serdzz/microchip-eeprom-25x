@@ -7,11 +7,48 @@ use crate::status::{Status, WriteProtection};
 use crate::register::{Instruction, Erase};
 use bit_field::BitField;
 
+/// GPIOC base address (STM32L151RC)
+const GPIOC_BASE: u32 = 0x4002_0800;
+/// BSRR offset from GPIO base
+const BSRR_OFFSET: u32 = 0x18;
+/// GPIOC_BSRR address for direct volatile writes
+const GPIOC_BSRR: u32 = GPIOC_BASE + BSRR_OFFSET;
+
+/// CS pin number on GPIOC (PC10)
+const CS_PIN: u32 = 10;
+/// HOLD pin number on GPIOC (PC11)
+const HOLD_PIN: u32 = 11;
+/// WP pin number on GPIOC (PC12)
+const WP_PIN: u32 = 12;
+
+/// Set a GPIOC pin HIGH via direct BSRR write.
+/// This bypasses the HAL's `set_high()` which returns `Result<(), Infallible>`,
+/// preventing LLVM from eliminating the volatile write under aggressive LTO.
+///
+/// # Safety
+/// The caller must ensure the pin is configured as a GPIO output.
+#[inline(never)]
+unsafe fn bsrr_set_high(pin: u32) {
+    // BSRR bits [15:0] set the corresponding ODR bit (pin HIGH)
+    core::ptr::write_volatile(GPIOC_BSRR as *mut u32, 1 << pin);
+}
+
+/// Set a GPIOC pin LOW via direct BSRR write.
+///
+/// # Safety
+/// The caller must ensure the pin is configured as a GPIO output.
+#[inline(never)]
+unsafe fn bsrr_set_low(pin: u32) {
+    // BSRR bits [31:16] reset the corresponding ODR bit (pin LOW)
+    core::ptr::write_volatile(GPIOC_BSRR as *mut u32, 1 << (pin + 16));
+}
+
+#[allow(dead_code)]
 pub struct Eeprom25x<SPI, CS, WP, HOLD> {
     spi: SPI,
-    cs: CS,
-    wp: WP,
-    hold: HOLD
+    _cs: CS,
+    _wp: WP,
+    _hold: HOLD,
 }
 
 #[derive(Debug)]
@@ -35,22 +72,21 @@ where
     /// Checks if the manufacturer ID is correct otherwise returns an error.
     /// Makes sure that you can't write to the status register and also that the device is in deep
     /// sleep mode. Also the chip hold is removed
-    pub fn new(spi: SPI, cs: CS, wp: WP, hold: HOLD) -> Result<Self, Error<SpiError, PinError>>{
+    pub fn new(spi: SPI, _cs: CS, _wp: WP, _hold: HOLD) -> Result<Self, Error<SpiError, PinError>>{
         let mut ret = Eeprom25x {
-            spi, cs, wp, hold
+            spi, _cs, _wp, _hold
         };
-        ret.cs.set_high().map_err(Error::PinError)?;
-        ret.hold.set_high().map_err(Error::PinError)?;
-        ret.wp.set_high().map_err(Error::PinError)?;
+        // SAFETY: CS, HOLD, WP are configured as GPIO outputs in pins.rs init.
+        unsafe {
+            bsrr_set_high(CS_PIN);
+            bsrr_set_high(HOLD_PIN);
+            bsrr_set_high(WP_PIN);
+        }
 
         let id = ret.release_from_deep_sleep_and_get_manufacturer_id()?;
         if id != 0x29 {
             Err(Error::WrongId)
         } else {
-            // ret.write_enable()?;
-            // ret.enable_write_to_status()?;
-            // ret.write_enable()?;
-            // ret.disable_write_to_status()?;
             #[cfg(any(
                 feature = "25lc512",
                 feature = "25lc1024"
@@ -103,11 +139,15 @@ where
 
     /// Keep the device from clocking out data, or enable it to do so
     pub fn hold_transfer(&mut self, enabled: bool) -> Result<(), Error<SpiError, PinError>> {
-        if enabled {
-            self.hold.set_high().map_err(Error::PinError)
-        } else {
-            self.hold.set_low().map_err(Error::PinError)
+        // SAFETY: HOLD pin (PC11) is configured as GPIO output.
+        unsafe {
+            if enabled {
+                bsrr_set_high(HOLD_PIN);
+            } else {
+                bsrr_set_low(HOLD_PIN);
+            }
         }
+        Ok(())
     }
 
     /// Wake up the chip and also return the manufacturer ID
@@ -141,17 +181,21 @@ where
 
     /// Disable writing to the status register
     pub fn disable_write_to_status(&mut self) -> Result<(), Error<SpiError, PinError>> {
-        self.wp.set_high().map_err(Error::PinError)?;
+        // SAFETY: WP pin (PC12) is configured as GPIO output.
+        unsafe { bsrr_set_high(WP_PIN); }
         let mut status = self.status()?;
         status.set_write_protection_enabled(true);
         let mut buf = [Instruction::WriteStatus as u8, status.value];
         self.transfer(&mut buf)?;
-        self.wp.set_low().map_err(Error::PinError)
+        // SAFETY: WP pin (PC12) is configured as GPIO output.
+        unsafe { bsrr_set_low(WP_PIN); }
+        Ok(())
     }
 
     /// Enable writing to the status register
     pub fn enable_write_to_status(&mut self) -> Result<(), Error<SpiError, PinError>> {
-        self.wp.set_high().map_err(Error::PinError)?;
+        // SAFETY: WP pin (PC12) is configured as GPIO output.
+        unsafe { bsrr_set_high(WP_PIN); }
         let mut status = self.status()?;
         status.set_write_protection_enabled(false);
         let mut buf = [Instruction::WriteStatus as u8, status.value];
@@ -172,16 +216,20 @@ where
 
     pub fn status_read(&mut self) -> Result<u8, Error<SpiError, PinError>>{
         let mut buf = [Instruction::ReadStatus as u8, 0];
-        self.cs.set_low().map_err(Error::PinError)?;
+        // SAFETY: CS pin (PC10) is configured as GPIO output.
+        unsafe { bsrr_set_low(CS_PIN); }
         self.spi.transfer(&mut buf).map_err(Error::SpiError)?;
-        self.cs.set_high().map_err(Error::PinError)?;
+        // SAFETY: CS pin (PC10) is configured as GPIO output.
+        unsafe { bsrr_set_high(CS_PIN); }
         Ok(buf[1])
     }
     /// Transfer over the SPI
     fn transfer(&mut self, bytes: &mut [u8]) -> Result<(), Error<SpiError, PinError>> {
-        self.cs.set_low().map_err(Error::PinError)?;
+        // SAFETY: CS pin (PC10) is configured as GPIO output.
+        unsafe { bsrr_set_low(CS_PIN); }
         self.spi.transfer(bytes).map_err(Error::SpiError)?;
-        self.cs.set_high().map_err(Error::PinError)?;
+        // SAFETY: CS pin (PC10) is configured as GPIO output.
+        unsafe { bsrr_set_high(CS_PIN); }
         Ok(())
     }
 
@@ -189,10 +237,12 @@ where
     {
         let read_reg = e25x_read_from_address_command(address);
         let read_reg: [u8; 4] = read_reg.to_be_bytes();
-        self.cs.set_low().map_err(Error::PinError)?;
+        // SAFETY: CS pin (PC10) is configured as GPIO output.
+        unsafe { bsrr_set_low(CS_PIN); }
         self.spi.write(&read_reg).map_err(Error::SpiError)?;
         self.spi.transfer(bytes).map_err(Error::SpiError)?;
-        self.cs.set_high().map_err(Error::PinError)?;
+        // SAFETY: CS pin (PC10) is configured as GPIO output.
+        unsafe { bsrr_set_high(CS_PIN); }
         Ok(())
     }
 
@@ -200,10 +250,12 @@ where
     {
         let read_reg = e25x_write_from_address_command(address);
         let read_reg: [u8; 4] = read_reg.to_be_bytes();
-        self.cs.set_low().map_err(Error::PinError)?;
+        // SAFETY: CS pin (PC10) is configured as GPIO output.
+        unsafe { bsrr_set_low(CS_PIN); }
         self.spi.write(&read_reg).map_err(Error::SpiError)?;
         self.spi.write(bytes).map_err(Error::SpiError)?;
-        self.cs.set_high().map_err(Error::PinError)?;
+        // SAFETY: CS pin (PC10) is configured as GPIO output.
+        unsafe { bsrr_set_high(CS_PIN); }
         Ok(())
     }
 }
